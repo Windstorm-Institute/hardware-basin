@@ -1,37 +1,334 @@
-% Paper 9 of The Windstorm Series
-\documentclass[12pt,a4paper]{article}
-
-\usepackage{amsmath}
-\usepackage{amssymb}
-\usepackage{graphicx}
-\usepackage{hyperref}
-\usepackage{natbib}
-\usepackage{booktabs}
-
+\documentclass[11pt]{article}
+\usepackage{wsi-style-lua}
+\usepackage{longtable}
+\providecommand{\tightlist}{\setlength{\itemsep}{2pt}\setlength{\parskip}{0pt}}
+\providecommand{\pandocbounded}[1]{#1}
+\wsirunhead{The Hardware Basin}
 \title{The Hardware Basin: Why the Quantization Cliff Is About Level Allocation, Not Bit Count}
-
-\author{Grant Lavell Whitmer III\\
-The Windstorm Institute, Fort Ann, NY 12827, USA\\
-\texttt{grantwhitmer3@gmail.com}}
-
+\author{Grant Whitmer}
 \date{April 2026}
-
 \begin{document}
-
 \maketitle
-
 \begin{abstract}
-Paper 7 reported a universal quantization cliff at INT4 to INT3 using bitsandbytes software quantization. We investigated whether this cliff is a software artifact or a mathematical property of low-precision arithmetic. The cliff location depends on the quantization method. Symmetric uniform quantization produces catastrophic BPT $\approx 17$ at INT4 (versus $4.3$ at FP16). bitsandbytes NF4 (normal-float-4, which places quantization levels at Gaussian quantiles) produces operational BPT $\approx 3.9$--$4.7$ at INT4. Same bit count, opposite outcomes. The difference is level allocation. A Lloyd-Max (minimum-MSE) quantizer achieves cosine similarity $0.990$ at INT4 and $0.965$ at INT3. The result is universal across four architectures and consistent across all 24 layers of Pythia-410M. Version 2.1 added three publication-grade verifications: five-seed replication at Pythia-1.4B (Welch $t = 633.74$, $p = 2.84 \times 10^{-15}$, Cohen's $d = 400.81$); Lloyd-Max INT3 end-to-end test showing that per-matrix cosine overstates propagated quality (BPT $= 11.74$); and three-model, three-seed robust replication. Version 2.2 (April 2026) adds the publication-readiness presentation: a methodological-journey narrative ($\S$1.4) tracing the seven rounds of follow-up --- including the Round-3 thesis pivot from ``cliff at INT4'' to ``cliff is about level allocation'' --- and an adversarial-review-defense table ($\S$4.6); Zenodo \texttt{10.5281/zenodo.19672922} (concept DOI \texttt{10.5281/zenodo.19672921}). The minimum viable inference specification is not an $N$-bit integer but an $N$-bit representation with distribution-aware level allocation, validated end-to-end.
+Paper~7 reported a universal quantization cliff at INT4$\to$INT3 using bitsandbytes software quantization. We investigated whether this cliff is a software artifact or a mathematical property of low-precision arithmetic, and found the answer depends on the quantization method. Under symmetric uniform quantization the cliff is at INT8$\to$INT4 (Pythia-410M and 1.4B both collapse to $\mathrm{BPT}\approx 17$ at INT4 vs.\ $4.3$ at FP16); under NF4, which places levels at the quantiles of a normal distribution, INT4 is operational ($\mathrm{BPT}\approx 3.9$--$4.7$). Same bit count, opposite outcomes. The difference is level allocation: symmetric quantization wastes resolution in the sparse tails, while NF4 concentrates levels near zero where weights cluster. A Lloyd--Max (minimum-MSE) quantizer achieves cosine similarity $0.990$ at INT4, consistent across four models and all 24 layers of Pythia-410M. Publication-grade verifications confirm the picture: the structural bonus is preserved by NF4 but destroyed by symmetric INT4 (Cohen's $d = 400.81$), and per-matrix cosine similarity overstates end-to-end quality---Lloyd--Max INT3 fails when propagated through all 24 layers. The cliff is a property of level allocation, not bit count.
 \end{abstract}
 
-\noindent\textbf{Keywords:} quantization cliff; level allocation; NF4; symmetric quantization; Lloyd-Max; inference hardware; structural bonus.
+\noindent\textbf{Keywords:} quantization cliff; level allocation; NF4; symmetric quantization; Lloyd--Max; inference hardware; INT4; Pythia; Mamba; weight distribution; structural bonus; Cohen's d
+\section{Introduction}\label{introduction}
 
-\section{Introduction}
+\subsection{The Software Cliff}\label{the-software-cliff}
 
-The full text of this paper is provided as \texttt{paper.pdf} (current version v2.2) in this repository. The markdown source for the latest version is in \texttt{paper/Paper9-v2.2-draft.md} in this repository (with historical \texttt{paper/Paper9-v2.1-draft.md} alongside).
+Paper 7, Experiment 2 (Whitmer 2026g) documented a quantization cliff at INT4→INT3 across eight language models using bitsandbytes round-to-nearest (RTN) weight quantization. The cliff ratios ranged from 3.0× to 13.9× --- a sharp phase transition in which both raw prediction quality (BPT) and structural bonus (the model's ability to exploit linguistic hierarchy) collapse simultaneously.
 
-\section*{Code and Data Availability}
+The structural bonus collapse is particularly significant: at INT4, the mean structural bonus across 8 models is 6.71 bits (preserved from FP16's 6.86). At INT3, it collapses to 0.27 bits --- the model can no longer distinguish structured text from shuffled text. This is not gradual degradation; it is a phase transition in representational capacity.
 
-All code, experimental data, and figures are available under MIT license at \url{https://github.com/Windstorm-Institute/hardware-basin} and \url{https://github.com/Windstorm-Labs/hardware-basin}. The Grand Slam Supplementary Materials providing statistical verification (v2.1) and the v2.2 methodological-journey + adversarial-review-defense framework are at \texttt{grandslam\_supplementary.pdf} and \texttt{paper.pdf} (current version v2.2) in this repository.
+\subsection{The Question This Paper Answers}\label{the-question-this-paper-answers}
+
+A critic of Paper 7's cliff finding has a natural objection: ``bitsandbytes RTN is the crudest quantization method available. GPTQ, AWQ, and other methods achieve much better low-precision results. The cliff is an artifact of the algorithm, not a property of the arithmetic.''
+
+We designed experiments to test this objection directly. The cliff is real, but its location depends on the quantization method. Methods that allocate levels uniformly hit the cliff at INT8→INT4. Methods that allocate levels according to the weight distribution's shape (NF4, Lloyd-Max) survive at INT4 and potentially at INT3.
+
+This transforms Paper 9 from a confirmation paper into a design paper.
+
+\subsection{What v2.1 Adds}\label{what-v2.1-adds}
+
+The v2.1 verification round addresses three additional questions a careful reviewer would raise:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{Statistical decisiveness.} The original Exp 1 reported a single shuffle of WikiText-2. With one seed there is no formal way to rule out chance. GS3 replicates with five seeds and reports Welch t-tests, bootstrap 95\% CIs, and Cohen's d effect sizes.
+\item
+  \textbf{Lloyd-Max end-to-end propagation.} Per-matrix cosine of 0.965 at INT3 is impressive, but does it survive 24 layers of error accumulation? We tested directly.
+\item
+  \textbf{Robustness across model scales.} The structural-bonus result was originally measured on a single model. The R4 round replicates at 160M, 410M, and 1.4B parameters with three seeds each, showing the cliff scales.
+\end{enumerate}
+
+\section{Methods}\label{methods}
+
+\subsection{Models Tested}\label{models-tested}
+
+\begin{longtable}[]{@{}lll@{}}
+\toprule\noalign{}
+Model & Architecture & Parameters \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Pythia-70M & Transformer & 70M \\
+Pythia-160M & Transformer & 162M \\
+Pythia-410M & Transformer & 405M \\
+Pythia-1B & Transformer & 1.01B \\
+Pythia-1.4B & Transformer & 1.41B \\
+GPT-2-medium & Transformer & 355M \\
+Mamba-370M & State-space & 372M \\
+\end{longtable}
+
+\subsection{Quantization Methods}\label{quantization-methods}
+
+\textbf{Symmetric uniform quantization.} Maps weights to {[}−(2\^{}(n−1)−1), +(2\^{}(n−1)−1){]} with uniform step size.
+
+\textbf{bitsandbytes NF4.} 16 levels at quantiles of a standard normal distribution, scaled per block.
+
+\textbf{Lloyd-Max (minimum-MSE).} Optimal levels via k-means clustering on weight values.
+
+\textbf{bitsandbytes INT8.} 8-bit absmax with mixed-precision decomposition for outliers.
+
+\subsection{Evaluation Protocol}\label{evaluation-protocol}
+
+\textbf{End-to-end BPT.} Quantize ALL weight matrices in ALL layers. Run autoregressive next-token prediction on WikiText-2 test split. Compute cross-entropy in bits.
+
+\textbf{Per-matrix cosine similarity.} Pass random N(0, 0.01) input through full-precision and quantized matrices. Compute cosine.
+
+\textbf{Structural bonus.} BPT(shuffled WikiText-2) − BPT(original). Collapse indicates loss of linguistic-hierarchy exploitation.
+
+\subsection{GS3 Statistical Protocol (NEW in v2.1)}\label{gs3-statistical-protocol-new-in-v2.1}
+
+Pythia-1.4B under FP16, BNB NF4, symmetric INT8, and symmetric INT4. Five independent shuffle seeds (42, 137, 271, 314, 577). Each seed produces a fresh word-level permutation of the WikiText-2 test text. BPT is computed on up to 80,000 tokens per evaluation. Bootstrap 95\% CIs from 10,000 resamples. Welch's t-test (unequal variances). Cohen's d via pooled standard deviation.
+
+\subsection{Lloyd-Max End-to-End Test (NEW in v2.1)}\label{lloyd-max-end-to-end-test-new-in-v2.1}
+
+Pythia-410M weights quantized via Lloyd-Max at INT4 and INT3. Per-matrix Lloyd-Max codebook computed via k-means on a 50,000-weight sample of each matrix. All weight matrices with dim ≥ 2 and numel \textgreater{} 1000 are quantized. End-to-end BPT measured on WikiText-2 test split, 50,176 tokens, no overlap.
+
+\subsection{R4 Robust Multi-Model Replication (NEW in v2.1)}\label{r4-robust-multi-model-replication-new-in-v2.1}
+
+Three models (Pythia-160M, Pythia-410M, GPT-2-medium) under FP16, NF4, symmetric INT4, and symmetric INT8. Three shuffle seeds per (model, method) pair = 36 total measurements.
+
+\section{Results}\label{results}
+
+\subsection{The Cliff Location Depends on the Method}\label{the-cliff-location-depends-on-the-method}
+
+\textbf{Table 1. End-to-end BPT --- NF4 survives where symmetric fails}
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 14\tabcolsep) * \real{0.1250}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Model
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+FP16
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+BNB INT8
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+BNB NF4
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+BNB FP4
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Sym INT8
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Sym INT4
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Sym INT3
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Pythia-410M & 4.27 & 4.28 & 4.67 & 4.97 & 4.78 & 16.76 & 16.05 \\
+Pythia-1.4B & 3.81 & 3.82 & 3.90 & 4.00 & 3.79 & 16.87 & 15.75 \\
+\end{longtable}
+
+NF4 at INT4 is operational (BPT 3.90--4.67). Symmetric at INT4 is catastrophic (BPT 16.76--16.87). The cliff for symmetric quantization is at INT8→INT4.
+
+\subsection{Why: Level Allocation Analysis}\label{why-level-allocation-analysis}
+
+\textbf{Table 2. Per-matrix cosine similarity (Pythia-410M, attn\_qkv)}
+
+\begin{longtable}[]{@{}llll@{}}
+\toprule\noalign{}
+Method & INT4 cosine & INT3 cosine & Levels \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Symmetric uniform & 0.905 & 0.637 & 15 uniform \\
+NF4 & 0.973 & 0.948 & 15 at Gaussian quantiles \\
+Lloyd-Max & 0.990 & 0.965 & 15 optimized for distribution \\
+Log-scale & 0.965 & --- & 15 log-spaced \\
+Random (control) & 0.894 & --- & 15 random positions \\
+\end{longtable}
+
+NF4 at INT3 (0.948) outperforms symmetric at INT4 (0.905). Lloyd-Max at INT3 (0.965) outperforms symmetric at INT4 (0.905): seven optimally-placed levels beat fifteen uniform ones. The number of bits matters less than where they are spent.
+
+\subsection{Universality Across Architectures}\label{universality-across-architectures}
+
+The cliff is present in transformers (Pythia, GPT-2) and state-space models (Mamba) --- the cliff is a property of weight distributions, not the computation graph.
+
+\subsection{Cliff Ratio Is Not Predicted by Kurtosis or Sparsity in This Sample}\label{cliff-ratio-not-predicted}
+
+Across the six GPT-2-medium matrices examined, cliff ratio shows no usable correlation with weight-distribution kurtosis (Pearson $r = +0.27$, Spearman $\rho = +0.09$) or sparsity ($r = -0.15$). The one matrix with a sub-1$\times$ ratio (kurtosis 124.75) is not cliff-resistant in a useful sense: its INT4 cosine is already 0.282, so there is simply no further drop at INT3. We therefore do not claim a distributional predictor of cliff resistance from this small sample.
+
+\subsection{Consistency Across Layers}\label{consistency-across-layers}
+
+Cliff ratio is approximately constant across all 24 layers of Pythia-410M (\textasciitilde4.5×, slight decrease in later layers).
+
+\subsection{Real Trained Weights Confirm the Arithmetic}\label{real-trained-weights-confirm-the-arithmetic}
+
+Pythia-410M layer 0 attention QKV at INT2 produces output cosine 0.075 (effectively random). The cliff is in the weight distributions, not the software.
+
+\subsection{GS3: Statistical Decisiveness at 1.4B with 5 Seeds (NEW in v2.1)}\label{gs3-statistical-decisiveness-at-1.4b-with-5-seeds-new-in-v2.1}
+
+\textbf{Table 6. Pythia-1.4B structural bonus by quantization method}
+
+\begin{longtable}[]{@{}lll@{}}
+\toprule\noalign{}
+Method & Bonus (mean ± std) & 95\% CI \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+FP16 & 6.3986 ± 0.0086 & {[}6.3922, 6.4064{]} \\
+BNB NF4 & 6.3664 ± 0.0091 & {[}6.3582, 6.3745{]} \\
+Symmetric INT8 & 6.4053 ± 0.0088 & {[}6.3979, 6.4135{]} \\
+Symmetric INT4 & 0.2033 ± 0.0176 & {[}0.1886, 0.2179{]} \\
+\end{longtable}
+
+\textbf{Welch's t-tests:}
+- FP16 vs symmetric INT4: t = 633.74, p = 2.84×10⁻¹⁵, Cohen's d = 400.81 (large)
+- NF4 vs symmetric INT4: t = 623.09, p = 1.16×10⁻¹⁵, Cohen's d = 394.08 (large)
+
+The 95\% confidence interval for symmetric INT4 (≈ {[}0.19, 0.22{]}) does not come within 6 bits of any other interval. NF4, FP16, and symmetric INT8 cluster within 0.04 bits of each other. P-values below 10⁻¹⁵ are at the limit of standard double-precision arithmetic. Cohen's d values \textgreater0.8 are conventionally ``large''; the values observed here exceed that threshold by a factor of \textasciitilde500.
+
+\subsection{Lloyd-Max INT3 End-to-End Test (NEW in v2.1)}\label{lloyd-max-int3-end-to-end-test-new-in-v2.1}
+
+\textbf{Table 7. Lloyd-Max end-to-end propagation through Pythia-410M}
+
+\begin{longtable}[]{@{}llll@{}}
+\toprule\noalign{}
+Method & Bits & BPT & Operational? \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+FP16 (baseline) & 16 & 4.27 & yes \\
+Lloyd-Max & 4 & 8.51 & degraded (2.0×) \\
+Lloyd-Max & 3 & 11.74 & failed (2.7×) \\
+Symmetric & 4 & 16.89 & failed (4.0×) \\
+Symmetric & 3 & 16.05 & failed (3.8×) \\
+\end{longtable}
+
+Lloyd-Max at INT3 produces per-matrix cosine 0.965 (§3.2), but the end-to-end BPT is 11.74 --- the per-matrix advantage does not survive 24 layers of error accumulation. \textbf{Cosine similarity overstates quantization quality.} The structural-bonus test (§3.7) and end-to-end BPT are the metrics that matter.
+
+NF4 remains the only INT4 method that preserves both per-matrix fidelity and end-to-end performance.
+
+\subsection{R4 Robust Multi-Model Replication (NEW in v2.1)}\label{r4-robust-multi-model-replication-new-in-v2.1-1}
+
+\textbf{Table 8. Structural bonus across three models, four methods, three seeds}
+
+\begin{longtable}[]{@{}lll@{}}
+\toprule\noalign{}
+Model & Method & Bonus (mean ± std) \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Pythia-160M & FP16 & 5.613 ± 0.008 \\
+Pythia-160M & NF4 & 5.434 ± 0.012 \\
+Pythia-160M & Sym INT4 & 1.070 ± 0.110 \\
+Pythia-160M & Sym INT8 & 5.298 ± 0.008 \\
+Pythia-410M & FP16 & 5.926 ± 0.006 \\
+Pythia-410M & NF4 & 5.778 ± 0.006 \\
+Pythia-410M & Sym INT4 & 0.222 ± 0.058 \\
+Pythia-410M & Sym INT8 & 5.716 ± 0.011 \\
+GPT-2-medium & FP16 & 6.091 ± 0.006 \\
+GPT-2-medium & NF4 & 6.083 ± 0.007 \\
+GPT-2-medium & Sym INT4 & 0.138 ± 0.016 \\
+GPT-2-medium & Sym INT8 & 6.041 ± 0.007 \\
+\end{longtable}
+
+The cliff is present at every model scale tested, with non-overlapping CIs between symmetric INT4 and every other method at every scale. The bonus magnitude scales modestly with model size (\textasciitilde5.6 at 160M, \textasciitilde5.9 at 410M, \textasciitilde6.1 at GPT-2-medium, \textasciitilde6.4 at 1.4B), consistent with larger models making richer use of linguistic structure.
+
+\section{Discussion}\label{discussion}
+
+\subsection{The Cliff Is About Level Allocation, Not Bit Count}\label{the-cliff-is-about-level-allocation-not-bit-count}
+
+The central finding remains: the quantization cliff is not at a fixed bit count. It is at the precision where the available levels can no longer represent the weight distribution's critical features. Uniform levels: cliff at INT8→INT4. NF4 (Gaussian-quantile) levels: operational at INT4, with the cliff inferred to fall by INT3 (Lloyd-Max INT3, whose per-matrix fidelity 0.965 exceeds NF4's 0.948, already fails end-to-end). Lloyd-Max levels: per-matrix cliff below INT3, but end-to-end propagation breaks at INT4 due to error accumulation.
+
+This is a rate-distortion phenomenon. R(D) = 0.5 × log₂(σ²/D) for a Gaussian source. The cliff occurs where quantization distortion D exceeds the signal variance σ² in critical weight components, and level allocation determines which components are ``critical.''
+
+\subsection{Implications for Hardware Design}\label{implications-for-hardware-design}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{Do not design INT3 or INT2 uniform-integer datapaths for language tasks.} They will not produce useful output.
+\item
+  \textbf{INT4 is viable only with non-uniform quantization.} Lookup-table support is essential.
+\item
+  \textbf{INT8 uniform is the safe minimum} for purely integer arithmetic.
+\item
+  \textbf{Sub-INT4 requires per-matrix codebook optimization} AND the codebook quality must be evaluated end-to-end, not just per-matrix.
+\end{enumerate}
+
+\subsection{The Structural-Bonus Test Is the Right Diagnostic}\label{the-structural-bonus-test-is-the-right-diagnostic}
+
+The Lloyd-Max end-to-end result (§3.8) demonstrates a methodological point: per-matrix cosine similarity can be high (0.965 at INT3) while end-to-end BPT collapses (11.74). The structural bonus measures the model's preserved ability to exploit linguistic structure across the full network, not just to reproduce individual matrix outputs. Future quantization research should report end-to-end structural bonus as a primary metric.
+
+\subsection{Why Mamba Also Shows the Cliff}\label{why-mamba-also-shows-the-cliff}
+
+Mamba and transformers show comparable cliff ratios because both learn approximately Gaussian weight distributions during SGD with weight decay. The cliff is distributional, not architectural.
+
+\subsection{Statistical Decisiveness}\label{statistical-decisiveness}
+
+The v2.1 GS3 results (t = 633.74, p = 2.84×10⁻¹⁵, Cohen's d = 400.81) are extraordinarily large: the effect dwarfs seed-to-seed noise by a factor of roughly 500 in Cohen's d. The effect is so large relative to seed-to-seed noise that the question is no longer ``is the cliff real'' but ``what model architecture, weight distribution, or quantization scheme could even in principle escape it.'' We have not found one.
+
+\section{Limitations}\label{limitations}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{No GPTQ or AWQ comparison} --- CUDA version incompatibility.
+\item
+  \textbf{No cycle-accurate hardware simulation} --- Chipyard/Gemmini installed but not configured.
+\item
+  \textbf{End-to-end BPT tested on 2 models for the original NF4/symmetric comparison.} GS3 (v2.1) extends to 1.4B with 5 seeds; R4 (v2.1) extends to three models with 3 seeds.
+\item
+  \textbf{No INT3 bitsandbytes configuration} --- bitsandbytes does not natively support 3-bit.
+\item
+  \textbf{Structural bonus under NF4 vs symmetric.} v2.0 listed this as untested; \textbf{resolved in v2.1} by GS3 (§3.7) and R4 (§3.9).
+\end{enumerate}
+
+\section{Predictions}\label{predictions}
+
+P1. GPTQ-quantized models at INT3 will show BPT \textless{} 8 (operational, if degraded).
+
+P2. Models pruned to \textgreater50\% sparsity will show cliff ratios \textless{} 2× at INT4→INT3.
+
+P3. \textbf{PARTIALLY FALSIFIED (v2.1).} Lloyd-Max codebook quantization at INT3 was predicted to produce end-to-end BPT within 50\% of FP16. Observed: BPT = 11.74 vs FP16 = 4.27, 2.75× worse. Per-matrix Lloyd-Max INT3 succeeds (cosine 0.965); end-to-end propagation does not. Per-matrix cosine overstates end-to-end quality.
+
+P4. \textbf{CONFIRMED (v2.1).} The structural bonus is preserved at INT4 under NF4 (5.78--6.37 across model scales) but destroyed at INT4 under symmetric (0.14--1.07). Welch t = 633.74, p = 2.84×10⁻¹⁵.
+
+\section{Conclusion}\label{conclusion}
+
+The quantization cliff in language models is real, universal across transformer and state-space architectures, consistent across 24 layers, present in real trained weights, and supported by Welch t-statistics with p \textless{} 10⁻¹⁵. But it is not at a fixed bit count. It is at the precision where the quantization scheme's level allocation can no longer represent the weight distribution's critical structure.
+
+For symmetric quantization: cliff at INT8→INT4. For NF4: operational at INT4, cliff inferred by INT3 (not measured end-to-end). For Lloyd-Max: per-matrix cliff below INT3, but end-to-end propagation breaks at INT4 due to error accumulation across 24 layers --- a finding that motivates structural-bonus testing as the right end-to-end diagnostic.
+
+The minimum viable inference specification is not ``N-bit integer'' but ``N-bit with distribution-aware level allocation, validated end-to-end.'' Hardware designers should build quantization lookup tables, not wider integer datapaths.
+
+\subsection*{Data, Code \& Resources}
+\noindent Manuscript source and archived record: \url{https://github.com/Windstorm-Institute/hardware-basin} (Zenodo: \href{https://doi.org/10.5281/zenodo.19672921}{10.5281/zenodo.19672921}). Experiments, datasets, and analysis code: \url{https://github.com/Windstorm-Labs/hardware-basin}. Windstorm Institute: \url{https://windstorminstitute.org}. Windstorm Labs: \url{https://windstormlabs.com}.
+
+\section*{References}\label{references}
+
+Whitmer III, G.L. (2026a--f). Papers 1--6, Windstorm Institute.
+
+Whitmer III, G.L. (2026g). Paper 7: The Throughput Basin Origin. doi:10.5281/zenodo.19498582.
+
+Whitmer III, G.L. (2026h). Grand Slam Supplementary Materials. github.com/Windstorm-Institute/throughput-basin-origin/blob/main/grandslam\_supplementary.pdf.
+
+\section*{Acknowledgments}\label{acknowledgments}
+
+All experiments executed on RTX 5090 (Windstorm Labs, Varon-1). The GS3 round (v2.1) ran Pythia-1.4B at four quantization methods × five shuffle seeds in approximately 90 seconds at the model's normal inference cost. The Lloyd-Max end-to-end test (§3.8) ran in \textasciitilde3 minutes. The R4 robust round (v2.1) ran in \textasciitilde90 seconds at full precision on three models. NF4 end-to-end BPT used bitsandbytes 0.49.2 with CUDA 13.0 library path fix. Experiment design and analysis: Grant Lavell Whitmer III with Claude Opus 4.6. All code and data: github.com/Windstorm-Labs/hardware-basin. CC BY 4.0.
 
 \end{document}
