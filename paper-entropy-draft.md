@@ -26,6 +26,6 @@ The full methods, results, statistical tests, the v2.1 verification round, and t
 
 ## References
 
-Whitmer III, G.L. (2026a-g). Papers 1-7, Windstorm Institute.
+Whitmer III, G.L. (2026a-h). Papers 1-8, Windstorm Institute.
 
 *This is the MDPI Entropy submission draft. See also: paper-aap-draft.md, paper-arxiv.tex, paper-rsif-draft.md, paper.pdf.*
